@@ -1,90 +1,275 @@
+import _json
 import os
 
 
+class _Ctx:
+    parse_float = float
+    parse_int = int
+    parse_constant = None
+    strict = False
+    object_hook = None
+    object_pairs_hook = None
+
+
+_SCAN = _json.make_scanner(_Ctx())
+_TRANS = bytes.maketrans(b" \n", b",,")
+_EVEN = tuple(range(0, 4000, 2))
+_ODD = tuple(range(1, 4000, 2))
+
+
 def solve_bytes(data: bytes) -> bytes:
-    it = map(int, data.split())
+    if not data:
+        return b""
+    try:
+        nums = _SCAN("[" + data.translate(_TRANS).decode("latin1") + "0]", 0)[0]
+        L = len(nums) - 1
+    except Exception:
+        nums = list(map(int, data.split()))
+        L = len(nums)
+
+    p = 0
     out = []
-    out_app = out.append
+    oapp = out.append
+    la = list.append
+    EVEN = _EVEN
+    ODD = _ODD
 
-    while True:
-        n = next(it, None)
-        if n is None:
-            break
-        m = next(it)
-        if m == 0:
-            out_app("0")
+    while p < L:
+        n = nums[p]
+        m = nums[p + 1]
+        p += 2
+        if not m:
+            oapp("0")
             continue
 
+        q = p + 3 * m
+        U = nums[p:q:3]
+        V = nums[p + 1:q:3]
+        C = nums[p + 2:q:3]
+        p = q
         sink = n - 1
+        m2 = m + m
+
         adj = [[] for _ in range(n)]
-        in_e = [[] for _ in range(n)]
-        m2 = 2 * m
-        to = [0] * m2
-        cap = [-1] * m2
-
-        for ec, u, v, c in zip(range(0, m2, 2), it, it, it):
-            if c and v and u != v and u != sink:
-                adj[u].append(ec)
-                to[ec] = v
-                cap[ec] = c
-                ec1 = ec + 1
-                in_e[v].append(ec1)
-                to[ec1] = u
-
-        if not (adj[0] and in_e[sink]):
-            out_app("0")
+        any(map(la, map(adj.__getitem__, U), EVEN if m <= 2000 else range(0, m2, 2)))
+        a0 = adj[0]
+        if not a0:
+            oapp("0")
             continue
 
-        # Initial layer-by-layer reverse BFS from sink using incoming edges only
-        height = [n] * n
-        height[sink] = 0
-        height[0] = -1
-        count = [0] * (n + 1)
-        count[0] = 1
-        level = [sink]
-        h = 1
-        while level:
-            nxt_level = []
-            nxt_app = nxt_level.append
-            for u in level:
-                for e in in_e[u]:
-                    v = to[e]
-                    if height[v] == n:
-                        height[v] = h
-                        nxt_app(v)
-            if nxt_level:
-                count[h] = len(nxt_level)
-                h += 1
-            level = nxt_level
-        max_h = h - 1
-        height[0] = n
+        out0 = 0
+        for e in a0:
+            k = e >> 1
+            if V[k]:
+                out0 += C[k]
+        if not out0:
+            oapp("0")
+            continue
+
+        # Fast path 1: unweighted bipartite matching (all cap == 1, disjoint L -> R, skip ine)
+        if C[0] == 1 and out0 <= n - 2 and max(C) == 1 and 0 not in C:
+            in_L = [False] * n
+            from_src = []
+            fs_app = from_src.append
+            ok = True
+            for e in a0:
+                v = V[e >> 1]
+                if v == sink or v == 0 or in_L[v]:
+                    ok = False
+                    break
+                in_L[v] = True
+                fs_app(v)
+            if ok:
+                in_R = [False] * n
+                r_cnt = 0
+                for u in range(1, sink):
+                    if not in_L[u]:
+                        au = adj[u]
+                        if len(au) == 1 and V[au[0] >> 1] == sink:
+                            in_R[u] = True
+                            r_cnt += 1
+                        elif au:
+                            ok = False
+                            break
+                if ok and r_cnt:
+                    for u in from_src:
+                        for e in adj[u]:
+                            if not in_R[V[e >> 1]]:
+                                ok = False
+                                break
+                        if not ok:
+                            break
+                else:
+                    ok = False
+            if ok:
+                match_r = [-1] * n
+                match_l = [-1] * n
+                unmatched = []
+                uapp = unmatched.append
+                flow = 0
+                for u in from_src:
+                    for e in adj[u]:
+                        v = V[e >> 1]
+                        if match_r[v] < 0:
+                            match_r[v] = u
+                            match_l[u] = v
+                            flow += 1
+                            break
+                    else:
+                        uapp(u)
+                for start in unmatched:
+                    parent = [-1] * n
+                    bq = [start]
+                    bq_app = bq.append
+                    found_r = -1
+                    for u in bq:
+                        for e in adj[u]:
+                            v = V[e >> 1]
+                            if parent[v] < 0:
+                                parent[v] = u
+                                mu = match_r[v]
+                                if mu < 0:
+                                    found_r = v
+                                    break
+                                bq_app(mu)
+                        if found_r >= 0:
+                            break
+                    if found_r >= 0:
+                        flow += 1
+                        v = found_r
+                        while True:
+                            u = parent[v]
+                            pv = match_l[u]
+                            match_r[v] = u
+                            match_l[u] = v
+                            if pv < 0:
+                                break
+                            v = pv
+                oapp(str(flow))
+                continue
+
+        # Fast path 2: dense small graph (skip ine build & init_bfs; lazy ine if global relabel triggers)
+        if n <= 64 and m > (n * n >> 1):
+            to = [0] * m2
+            to[::2] = V
+            to[1::2] = U
+            cap = [-1] * m2
+            cap[::2] = C
+            src, dst = 0, sink
+            fwd_bit = 0
+            adj[dst].clear()
+            ine = None
+            inT = 1 << 60
+            height = [1] * n
+            height[dst] = 0
+            height[src] = n
+            count = [0] * (n + 1)
+            count[0] = 1
+            count[1] = n - 2
+            max_h = 1
+        else:
+            ine = [[] for _ in range(n)]
+            any(map(la, map(ine.__getitem__, V), ODD if m <= 2000 else range(1, m2, 2)))
+            it_e = ine[sink]
+            if not it_e:
+                oapp("0")
+                continue
+
+            inT = 0
+            for e in it_e:
+                k = e >> 1
+                if U[k] != sink:
+                    inT += C[k]
+            if not inT:
+                oapp("0")
+                continue
+
+            to = [0] * m2
+            to[::2] = V
+            to[1::2] = U
+            cap = [-1] * m2
+
+            if inT < out0:
+                adj, ine = ine, adj
+                src, dst = sink, 0
+                out0, inT = inT, out0
+                cap[1::2] = C
+                fwd_bit = 1
+            else:
+                src, dst = 0, sink
+                cap[::2] = C
+                fwd_bit = 0
+
+            adj[dst].clear()
+            ine[src].clear()
+
+            height = [n] * n
+            height[dst] = 0
+            height[src] = -1
+            count = [0] * (n + 1)
+            count[0] = 1
+            level = [dst]
+            h = 1
+            if 0 not in C:
+                while level:
+                    nxt_level = []
+                    nxt_app = nxt_level.append
+                    for qu in level:
+                        for qe in ine[qu]:
+                            qv = to[qe]
+                            if height[qv] == n:
+                                height[qv] = h
+                                nxt_app(qv)
+                    if nxt_level:
+                        count[h] = len(nxt_level)
+                        h += 1
+                    level = nxt_level
+            else:
+                while level:
+                    nxt_level = []
+                    nxt_app = nxt_level.append
+                    for qu in level:
+                        for qe in ine[qu]:
+                            if cap[qe ^ 1]:
+                                qv = to[qe]
+                                if height[qv] == n:
+                                    height[qv] = h
+                                    nxt_app(qv)
+                    if nxt_level:
+                        count[h] = len(nxt_level)
+                        h += 1
+                    level = nxt_level
+            max_h = h - 1
+            height[src] = n
 
         excess = [0] * n
-        in_q = [False] * n
-        in_q[0] = True
-        in_q[sink] = True
+        excess[dst] = 1
         active = []
         act_app = active.append
+        injected = 0
+        for e in adj[src]:
+            c = cap[e]
+            if c:
+                v = to[e]
+                if height[v] < n:
+                    cap[e] = 0
+                    if not excess[v]:
+                        act_app(v)
+                    excess[v] += c
+                    injected += c
 
-        for e in adj[0]:
-            v = to[e]
-            if height[v] < n:
-                c = cap[e]
-                cap[e] = 0
-                if not in_q[v]:
-                    in_q[v] = True
-                    act_app(v)
-                excess[v] += c
+        cap_lim = (injected if injected < inT else inT) + 1
+        if excess[dst] >= cap_lim:
+            oapp(str(excess[dst] - 1))
+            continue
 
-        ptr = [0] * n
         work = 0
-        work_limit = 16 * n + m2
+        work_limit = 12 * n + m2
 
         while active:
             act_app = active.append
             rebuilt = False
             for u in active:
-                in_q[u] = False
                 hu = height[u]
                 if hu >= n:
                     continue
@@ -92,16 +277,13 @@ def solve_bytes(data: bytes) -> bytes:
                 if not ex:
                     continue
                 au = adj[u]
-                lau = len(au)
-                p = ptr[u]
                 th = hu - 1
                 while ex:
-                    while p < lau:
-                        e = au[p]
-                        v = to[e]
-                        if height[v] == th:
+                    for e in au:
+                        if height[to[e]] == th:
                             ce = cap[e]
                             if ce:
+                                v = to[e]
                                 rev = e ^ 1
                                 if ex < ce:
                                     cap[e] = ce - ex
@@ -111,11 +293,9 @@ def solve_bytes(data: bytes) -> bytes:
                                         adj[v].append(rev)
                                     else:
                                         cap[rev] = cr + ex
-                                    if not in_q[v]:
-                                        in_q[v] = True
+                                    if not excess[v]:
                                         act_app(v)
                                     excess[v] += ex
-                                    ptr[u] = p
                                     excess[u] = 0
                                     ex = 0
                                     break
@@ -127,20 +307,17 @@ def solve_bytes(data: bytes) -> bytes:
                                 else:
                                     cap[rev] = cr + ce
                                 ex -= ce
-                                if not in_q[v]:
-                                    in_q[v] = True
+                                if not excess[v]:
                                     act_app(v)
                                 excess[v] += ce
                                 if not ex:
-                                    ptr[u] = p + 1
                                     excess[u] = 0
                                     break
-                        p += 1
                     else:
                         count[hu] -= 1
                         if count[hu] == 0:
                             if hu < max_h:
-                                for v in range(1, sink):
+                                for v in range(n):
                                     hv = height[v]
                                     if hu < hv < n:
                                         count[hv] -= 1
@@ -149,68 +326,62 @@ def solve_bytes(data: bytes) -> bytes:
                             height[u] = n
                             excess[u] = ex
                             break
+                        height[u] = n
                         min_h = n - 1
-                        best_p = lau
-                        ip = 0
+                        best_e = -1
                         for ee in au:
                             if cap[ee]:
                                 hv = height[to[ee]]
                                 if hv < min_h:
                                     min_h = hv
-                                    best_p = ip
+                                    best_e = ee
                                     if hv == hu:
                                         break
-                            ip += 1
                         min_h += 1
                         height[u] = min_h
                         hu = min_h
                         th = min_h - 1
-                        p = best_p
-                        work += lau + 12
                         if min_h >= n:
                             excess[u] = ex
-                            ptr[u] = p
                             break
                         count[min_h] += 1
                         if min_h > max_h:
                             max_h = min_h
+                        work += len(au) + 12
                         if work >= work_limit:
+                            if ine is None:
+                                ine = [[] for _ in range(n)]
+                                any(map(la, map(ine.__getitem__, V), ODD if m <= 2000 else range(1, m2, 2)))
+                                ine[src].clear()
                             excess[u] = ex
-                            ptr[u] = p
                             work = 0
                             height = [n] * n
-                            height[sink] = 0
-                            height[0] = -1
+                            height[dst] = 0
+                            height[src] = -1
                             count = [0] * (n + 1)
                             count[0] = 1
-                            ptr = [0] * n
-                            in_q = [False] * n
-                            in_q[0] = True
-                            in_q[sink] = True
                             new_active = []
                             nact_app = new_active.append
-                            level = [sink]
+                            level = [dst]
                             h = 1
                             while level:
                                 nxt_level = []
                                 nxt_app = nxt_level.append
                                 for qu in level:
-                                    for qe in in_e[qu]:
-                                        if cap[qe ^ 1] > 0:
+                                    for qe in ine[qu]:
+                                        if cap[qe ^ 1]:
                                             qv = to[qe]
                                             if height[qv] == n:
                                                 height[qv] = h
                                                 if excess[qv]:
-                                                    in_q[qv] = True
                                                     nact_app(qv)
                                                 nxt_app(qv)
                                     for qe in adj[qu]:
-                                        if cap[qe ^ 1] > 0:
+                                        if (qe & 1) == fwd_bit and cap[qe ^ 1] > 0:
                                             qv = to[qe]
                                             if height[qv] == n:
                                                 height[qv] = h
                                                 if excess[qv]:
-                                                    in_q[qv] = True
                                                     nact_app(qv)
                                                 nxt_app(qv)
                                 if nxt_level:
@@ -218,16 +389,48 @@ def solve_bytes(data: bytes) -> bytes:
                                     h += 1
                                 level = nxt_level
                             max_h = h - 1
-                            height[0] = n
+                            height[src] = n
                             active = new_active
                             rebuilt = True
+                            break
+                        # Push immediately along best_e without rescanning au
+                        ce = cap[best_e]
+                        v = to[best_e]
+                        rev = best_e ^ 1
+                        if ex < ce:
+                            cap[best_e] = ce - ex
+                            cr = cap[rev]
+                            if cr < 0:
+                                cap[rev] = ex
+                                adj[v].append(rev)
+                            else:
+                                cap[rev] = cr + ex
+                            if not excess[v]:
+                                act_app(v)
+                            excess[v] += ex
+                            excess[u] = 0
+                            ex = 0
+                            break
+                        cap[best_e] = 0
+                        cr = cap[rev]
+                        if cr < 0:
+                            cap[rev] = ce
+                            adj[v].append(rev)
+                        else:
+                            cap[rev] = cr + ce
+                        ex -= ce
+                        if not excess[v]:
+                            act_app(v)
+                        excess[v] += ce
+                        if not ex:
+                            excess[u] = 0
                             break
                 if rebuilt:
                     break
             if not rebuilt:
                 break
 
-        out_app(str(excess[sink]))
+        oapp(str(excess[dst] - 1))
 
     return ("\n".join(out) + "\n").encode("ascii") if out else b""
 
